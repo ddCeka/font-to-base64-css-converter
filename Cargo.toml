@@ -2,6 +2,9 @@
 name = "font-converter"
 version = "0.1.0"
 edition = "2024"
+authors = ["ddCeka"]
+description = "A command-line tool that converts font files into Base64-encoded CSS snippets for Obsidian"
+license = "MIT"
 
 [dependencies]
 base64 = "0.23.1"
