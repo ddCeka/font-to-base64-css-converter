@@ -57,6 +57,15 @@ fn get_font_family_name(filename: &str) -> String {
 }
 
 #[must_use]
+pub fn default_output_filename(files: &[FontFile]) -> String {
+    if files.len() == 1 {
+        format!("{}-font.css", get_font_family_name(&files[0].name))
+    } else {
+        "custom-fonts.css".to_owned()
+    }
+}
+
+#[must_use]
 pub fn convert_single_font(file: &FontFile) -> String {
     let base64_data = STANDARD.encode(&file.data);
     let font_family = get_font_family_name(&file.name);
@@ -161,5 +170,130 @@ fn generate_styling_css(
         }),
 
         CssStyleOption::None => Ok(String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_font(name: &str) -> FontFile {
+        FontFile {
+            name: name.to_owned(),
+            data: b"dummy-font-bytes".to_vec(),
+        }
+    }
+
+    #[test]
+    fn filters_valid_extensions_case_insensitively() {
+        let files = vec![
+            sample_font("Inter.WOFF2"),
+            sample_font("Roboto.ttf"),
+            sample_font("FiraCode.otf"),
+            sample_font("Classic.woff"),
+            sample_font("readme.txt"),
+            sample_font("no_extension"),
+        ];
+
+        let valid = filter_valid_fonts(files).unwrap();
+        let names: Vec<&str> = valid.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Inter.WOFF2", "Roboto.ttf", "FiraCode.otf", "Classic.woff"]
+        );
+    }
+
+    #[test]
+    fn returns_error_when_no_valid_fonts() {
+        let files = vec![sample_font("notes.md"), sample_font("image.png")];
+        assert_eq!(
+            filter_valid_fonts(files).err(),
+            Some("Please select valid font files (.woff, .ttf, .woff2, .otf)")
+        );
+    }
+
+    #[test]
+    fn maps_mime_types_and_fallback() {
+        assert_eq!(get_font_mime_type("woff"), "font/woff");
+        assert_eq!(get_font_mime_type("TTF"), "font/truetype");
+        assert_eq!(get_font_mime_type("woff2"), "font/woff2");
+        assert_eq!(get_font_mime_type("Otf"), "font/opentype");
+        assert_eq!(get_font_mime_type("eot"), "font");
+    }
+
+    #[test]
+    fn preserves_js_first_dot_split_for_family_name() {
+        let font = sample_font("JetBrains.Mono.Regular.woff2");
+        let css = convert_single_font(&font);
+        assert!(css.contains("font-family: 'jetbrains';"));
+        assert!(css.contains("src: url(data:font/woff2;base64,"));
+    }
+
+    #[test]
+    fn generates_single_font_default_css() {
+        let fonts = vec![sample_font("Inter-Regular.woff2")];
+        let css = convert_fonts(&fonts, CssStyleOption::Default).unwrap();
+
+        assert!(css.contains("@font-face {"));
+        assert!(css.contains("--font-default: 'inter-regular';"));
+        assert!(!css.contains("your-font-name"));
+    }
+
+    #[test]
+    fn generates_multi_font_placeholder_css() {
+        let fonts = vec![sample_font("Inter.woff2"), sample_font("FiraCode.ttf")];
+        let css = convert_fonts(&fonts, CssStyleOption::Default).unwrap();
+
+        assert!(css.contains("/* Replace 'your-font-name' with one of: inter, firacode */"));
+        assert!(css.contains("--font-default: 'your-font-name';"));
+    }
+
+    #[test]
+    fn generates_custom_force_and_none_styles() {
+        let fonts = vec![sample_font("Inter.woff2")];
+
+        let custom = convert_fonts(
+            &fonts,
+            CssStyleOption::Custom {
+                class_name: "  .markdown-preview-view  ".to_owned(),
+            },
+        )
+        .unwrap();
+        assert!(
+            custom.ends_with(".markdown-preview-view {\n    font-family: 'inter' !important;\n}")
+        );
+
+        let force = convert_fonts(&fonts, CssStyleOption::Force).unwrap();
+        assert!(force.ends_with("* {\n    font-family: 'inter' !important;\n}"));
+
+        let none = convert_fonts(&fonts, CssStyleOption::None).unwrap();
+        assert!(!none.contains(":root"));
+        assert!(!none.contains("!important"));
+    }
+
+    #[test]
+    fn rejects_blank_custom_class_name() {
+        let fonts = vec![sample_font("Inter.woff2")];
+        let err = convert_fonts(
+            &fonts,
+            CssStyleOption::Custom {
+                class_name: "   ".to_owned(),
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(err, "Please enter a custom CSS class name");
+    }
+
+    #[test]
+    fn resolves_default_output_filenames() {
+        assert_eq!(
+            default_output_filename(&[sample_font("Inter.woff2")]),
+            "inter-font.css"
+        );
+        assert_eq!(
+            default_output_filename(&[sample_font("Inter.woff2"), sample_font("Roboto.ttf")]),
+            "custom-fonts.css"
+        );
     }
 }

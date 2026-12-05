@@ -1,5 +1,7 @@
 use clap::{Parser, ValueEnum};
-use font_converter::{CssStyleOption, FontFile, convert_fonts, filter_valid_fonts};
+use font_converter::{
+    CssStyleOption, FontFile, convert_fonts, default_output_filename, filter_valid_fonts,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -14,9 +16,13 @@ struct Cli {
     #[arg(required = true)]
     inputs: Vec<PathBuf>,
 
-    /// Writes to stdout when omitted so output can be piped directly to clipboards or files.
+    /// Custom output path; defaults to placing the CSS beside the input or in pwd if paths span multiple folders.
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// Print generated CSS to stdout instead of writing a file.
+    #[arg(long, conflicts_with = "output")]
+    stdout: bool,
 
     #[arg(short, long, value_enum, default_value_t = StyleMode::Default)]
     style: StyleMode,
@@ -67,20 +73,47 @@ fn main() {
         }
     };
 
-    match cli.output {
-        Some(out_path) => {
-            if let Err(err) = fs::write(&out_path, &css) {
-                eprintln!("Failed to write '{}': {err}", out_path.display());
-                process::exit(1);
-            }
-            println!(
-                "Converted {} font(s) -> {}",
-                valid_fonts.len(),
-                out_path.display()
-            );
-        }
-        None => println!("{css}"),
+    if cli.stdout {
+        println!("{css}");
+        return;
     }
+
+    let out_path = cli
+        .output
+        .unwrap_or_else(|| resolve_output_path(&cli.inputs, &valid_fonts));
+
+    if let Err(err) = fs::write(&out_path, &css) {
+        eprintln!("Failed to write '{}': {err}", out_path.display());
+        process::exit(1);
+    }
+
+    println!(
+        "Converted {} font(s) -> {}",
+        valid_fonts.len(),
+        out_path.display()
+    );
+}
+
+fn resolve_output_path(inputs: &[PathBuf], valid_fonts: &[FontFile]) -> PathBuf {
+    let filename = default_output_filename(valid_fonts);
+
+    let mut dirs = inputs.iter().map(|p| {
+        if p.is_dir() {
+            p.as_path()
+        } else {
+            // `parent()` is `Some("")` for bare filenames like `Inter.woff2`, which joins cleanly as a relative path.
+            p.parent().unwrap_or_else(|| Path::new(""))
+        }
+    });
+
+    if let Some(first_dir) = dirs.next()
+        && dirs.all(|d| d == first_dir)
+    {
+        return first_dir.join(filename);
+    }
+
+    // Multiple inputs from different folders fall back to pwd to avoid picking an arbitrary folder.
+    PathBuf::from(filename)
 }
 
 fn collect_files(paths: &[PathBuf]) -> Vec<FontFile> {
@@ -125,5 +158,56 @@ fn read_single_file(path: &Path) -> Option<FontFile> {
             eprintln!("Warning: failed to read '{}': {err}", path.display());
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_font(name: &str) -> FontFile {
+        FontFile {
+            name: name.to_owned(),
+            data: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolves_beside_single_input_file() {
+        let inputs = vec![PathBuf::from("assets/fonts/Inter.woff2")];
+        let fonts = vec![sample_font("Inter.woff2")];
+
+        assert_eq!(
+            resolve_output_path(&inputs, &fonts),
+            PathBuf::from("assets/fonts/inter-font.css")
+        );
+    }
+
+    #[test]
+    fn resolves_inside_shared_parent_directory() {
+        let inputs = vec![
+            PathBuf::from("assets/fonts/Inter.woff2"),
+            PathBuf::from("assets/fonts/Roboto.ttf"),
+        ];
+        let fonts = vec![sample_font("Inter.woff2"), sample_font("Roboto.ttf")];
+
+        assert_eq!(
+            resolve_output_path(&inputs, &fonts),
+            PathBuf::from("assets/fonts/custom-fonts.css")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_pwd_when_inputs_span_multiple_folders() {
+        let inputs = vec![
+            PathBuf::from("folder_a/Inter.woff2"),
+            PathBuf::from("folder_b/Roboto.ttf"),
+        ];
+        let fonts = vec![sample_font("Inter.woff2"), sample_font("Roboto.ttf")];
+
+        assert_eq!(
+            resolve_output_path(&inputs, &fonts),
+            PathBuf::from("custom-fonts.css")
+        );
     }
 }
